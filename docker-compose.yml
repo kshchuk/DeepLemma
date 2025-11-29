@@ -1,0 +1,16 @@
+version: "3.9"
+services:
+  deeplemma:
+    build: .
+    environment:
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY}
+      DEEPLEMMA_BOOKS_DIR: /app/books
+      DEEPLEMMA_PERSIST_DIR: /app/data/chroma
+      DEEPLEMMA_METADATA_PATH: /app/data/metadata.db
+      GEMINI_MODEL_NAME: ${GEMINI_MODEL_NAME:-gemini-3.0-pro}
+      GEMINI_EMBEDDING_MODEL_NAME: ${GEMINI_EMBEDDING_MODEL_NAME:-gemini-embedding-001}
+    volumes:
+      - ./books:/app/books
+      - ./data:/app/data
+    entrypoint: ["python", "-m", "DeepLemma.cli"]
+    command: ["--help"]
