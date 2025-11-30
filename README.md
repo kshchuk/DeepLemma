@@ -1,19 +1,22 @@
 # DeepLemma Library
 
-DeepLemma Library is a local RAG application for semantic search and explanation across a personal collection of technical books (PDF and DjVu) in English, Ukrainian, and Russian. It extracts text (with OCR when required), builds embeddings in a local ChromaDB store, constructs a knowledge graph with LlamaIndex, and answers questions with cited pages plus prerequisite concepts.
+DeepLemma Library is a local RAG application for semantic search and explanation across a personal collection of technical books (PDF and DjVu) in English, Ukrainian. It extracts text (with OCR when required), builds embeddings in a local ChromaDB store, constructs a knowledge graph with LlamaIndex, and answers questions with cited pages plus prerequisite concepts.
 
 ## Features
 - OCR-aware ingestion for PDF and DjVu (PyMuPDF + ocrmypdf + ddjvu).
 - Local persistent vector index (ChromaDB) and knowledge graph (LlamaIndex).
-- Gemini 3.x Pro as the reasoning model with Gemini embeddings.
+- Gemini 3.0 as the reasoning model with Gemini embeddings.
 - CLI for ingestion, querying, and graph inspection.
 
 ## Prerequisites
 - macOS with Python 3.11+.
 - Google AI API key exported as `GOOGLE_API_KEY`.
-- System tools:
+- System tools (native install):
   - `ddjvu` for DjVu → PDF (`brew install djvulibre`)
   - `ocrmypdf` and `tesseract` with languages eng+rus+ukr (`brew install ocrmypdf tesseract`)
+  - (recommended) `qpdf` / `ghostscript` for PDF fixes during OCR (`brew install qpdf ghostscript`)
+- System tools (Docker image already includes):
+  - `djvulibre-bin`, `ocrmypdf`, `tesseract-ocr-eng`, `tesseract-ocr-rus`, `tesseract-ocr-ukr`, `ghostscript`, `qpdf`, `pngquant`, and required image libraries.
 
 ## Setup
 ```bash
@@ -100,3 +103,16 @@ Environment variables (optional overrides):
 - The system runs fully locally aside from Gemini API calls.
 - Index rebuilds are additive to the Chroma collection; clear `./data` to start fresh.
 - Ensure OCR tools are available; errors are reported with actionable messages.
+
+
+## Options
+- Disable knowledge graph build: pass `--no-kg` to `deep-lemma ingest` or set `DEEPLEMMA_DISABLE_KG=true` to skip KG (avoids LLM calls/quota).
+- Use a local LLM for chat/KG: set `LOCAL_LLM_ENDPOINT` (e.g., `http://localhost:11434/api/chat`) and `LOCAL_LLM_MODEL` (e.g., `qwen3:30b-a3b-thinking-2507-q4_K_M`). Example curl payload:
+```bash
+curl http://localhost:11434/api/chat -d '{
+  "model": "qwen3:30b-a3b-thinking-2507-q4_K_M",
+  "messages": [{"role": "user", "content": "Знайди цю теорему..."}],
+  "stream": false
+}'
+```
+- Model defaults: `GEMINI_MODEL_NAME=gemini-1.5-pro-latest`, `GEMINI_EMBEDDING_MODEL_NAME=text-embedding-004`.

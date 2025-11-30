@@ -9,13 +9,16 @@ from pathlib import Path
 from typing import Iterable, List, Tuple
 
 import chromadb
-from llama_index.core import Document, ServiceContext, StorageContext, VectorStoreIndex
+from google.api_core import exceptions as google_exceptions
+from llama_index.core import Document, StorageContext, VectorStoreIndex
 from llama_index.core.indices.knowledge_graph import KnowledgeGraphIndex
 from llama_index.core.node_parser import SentenceSplitter
+from llama_index.core.storage.docstore.simple_docstore import SimpleDocumentStore
+from llama_index.core.storage.index_store.simple_index_store import SimpleIndexStore
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
 from DeepLemma.config import Settings
-from DeepLemma.models.gemini_client import GeminiEmbedder, GeminiLLM
+from DeepLemma.models.gemini_client import GeminiEmbedder, GeminiLLM, LocalLLM
 from DeepLemma.preprocess import DocumentPreprocessor, PageText
 from DeepLemma.storage.metadata_store import DocumentMetadata, MetadataStore
 
@@ -67,57 +70,71 @@ def _chunk_pages(
             chunks.append(chunk)
             node.metadata.update(document.metadata)
             nodes.append(node)
-            kg_documents.append(
-                Document(text=node.text, metadata=node.metadata)
-            )
+            kg_documents.append(Document(text=node.text, metadata=node.metadata))
     return chunks, kg_documents, nodes
 
 
-def _build_service_context(settings: Settings) -> ServiceContext:
-    llm = GeminiLLM(
-        model_name=settings.gemini_model_name,
-        api_key=settings.google_api_key,
-    ).as_llama_index()
+def _build_models(settings: Settings):
+    """Instantiate LLM and embedding models for LlamaIndex."""
+    if settings.local_llm_endpoint:
+        llm = LocalLLM(
+            endpoint=settings.local_llm_endpoint,
+            model=settings.local_llm_model or "local",
+        )
+    else:
+        llm = GeminiLLM(
+            model_name=settings.gemini_model_name,
+            api_key=settings.google_api_key,
+        ).as_llama_index()
     embed_model = GeminiEmbedder(
         embedding_model_name=settings.gemini_embedding_model_name,
         api_key=settings.google_api_key,
     ).as_llama_index()
-    return ServiceContext.from_defaults(llm=llm, embed_model=embed_model)
+    return llm, embed_model
 
 
-def _build_vector_index(nodes: List, settings: Settings, service_context: ServiceContext) -> VectorStoreIndex:
+def _build_vector_index(nodes: List, settings: Settings, llm, embed_model) -> VectorStoreIndex:
     chroma_client = chromadb.PersistentClient(path=str(settings.persist_dir))
     collection = chroma_client.get_or_create_collection("deeplemma_books")
     vector_store = ChromaVectorStore(chroma_collection=collection)
+    persist_dir = settings.persist_dir / "vector_store"
+    persist_dir.mkdir(parents=True, exist_ok=True)
     storage_context = StorageContext.from_defaults(
         vector_store=vector_store,
-        persist_dir=str(settings.persist_dir / "vector_store"),
+        docstore=SimpleDocumentStore(),
+        index_store=SimpleIndexStore(),
     )
-    index = VectorStoreIndex.from_nodes(
-        nodes,
+    index = VectorStoreIndex(
+        nodes=nodes,
         storage_context=storage_context,
-        service_context=service_context,
+        llm=llm,
+        embed_model=embed_model,
     )
-    storage_context.persist()
+    storage_context.persist(persist_dir=str(persist_dir))
     return index
 
 
 def _build_knowledge_graph(
     documents: List[Document],
     settings: Settings,
-    service_context: ServiceContext,
+    llm,
+    embed_model,
 ) -> KnowledgeGraphIndex:
     kg_dir = settings.persist_dir / "knowledge_graph"
     kg_dir.mkdir(parents=True, exist_ok=True)
-    storage_context = StorageContext.from_defaults(persist_dir=str(kg_dir))
+    storage_context = StorageContext.from_defaults(
+        docstore=SimpleDocumentStore(),
+        index_store=SimpleIndexStore(),
+    )
     kg_index = KnowledgeGraphIndex.from_documents(
         documents,
         storage_context=storage_context,
-        service_context=service_context,
+        llm=llm,
+        embed_model=embed_model,
         max_triplets_per_chunk=10,
         include_embeddings=True,
     )
-    storage_context.persist()
+    storage_context.persist(persist_dir=str(kg_dir))
     return kg_index
 
 
@@ -131,7 +148,7 @@ def build_indexes(books_dir: Path, settings: Settings) -> None:
     logger.info("Starting ingestion for %s", books_dir)
     preprocessor = DocumentPreprocessor()
     metadata_store = MetadataStore(settings.metadata_path)
-    service_context = _build_service_context(settings)
+    llm, embed_model = _build_models(settings)
 
     all_nodes: list = []
     kg_documents: list[Document] = []
@@ -173,8 +190,16 @@ def build_indexes(books_dir: Path, settings: Settings) -> None:
         logger.warning("No documents found to index in %s", books_dir)
         return
 
-    _build_vector_index(all_nodes, settings, service_context)
-    _build_knowledge_graph(kg_documents, settings, service_context)
+    _build_vector_index(all_nodes, settings, llm, embed_model)
+    if settings.disable_kg:
+        logger.info("Knowledge graph disabled via flag; skipping KG build")
+    else:
+        try:
+            _build_knowledge_graph(kg_documents, settings, llm, embed_model)
+        except google_exceptions.ResourceExhausted as exc:
+            logger.warning("Skipping KG build due to model quota exhaustion: %s", exc)
+        except Exception:
+            logger.exception("Knowledge graph build failed; vector index is still ready")
     logger.info("Index building completed")
 
 

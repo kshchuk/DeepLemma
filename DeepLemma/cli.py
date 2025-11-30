@@ -23,12 +23,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "ingest", help="Ingest and index a folder of books"
     )
     ingest_parser.add_argument("books_dir", type=str, help="Path to directory of books")
+    ingest_parser.add_argument("--no-kg", action="store_true", help="Skip knowledge graph build")
+    ingest_parser.add_argument("--local-llm-endpoint", type=str, help="Local LLM chat endpoint (e.g., http://localhost:11434/api/chat)")
+    ingest_parser.add_argument("--local-llm-model", type=str, help="Local LLM model name")
 
     ask_parser = subparsers.add_parser("ask", help="Ask a question against the library")
     ask_parser.add_argument("question", type=str, help="Natural language question")
     ask_parser.add_argument(
         "--top-k", type=int, default=5, help="Number of similar chunks to retrieve"
     )
+    ask_parser.add_argument("--local-llm-endpoint", type=str, help="Local LLM chat endpoint (e.g., http://localhost:11434/api/chat)")
+    ask_parser.add_argument("--local-llm-model", type=str, help="Local LLM model name")
 
     inspect_parser = subparsers.add_parser(
         "inspect-graph", help="Inspect knowledge graph neighbors for a concept"
@@ -42,12 +47,20 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _handle_ingest(args: argparse.Namespace) -> None:
-    settings = Settings.from_env(books_dir=Path(args.books_dir))
+    settings = Settings.from_env(
+        books_dir=Path(args.books_dir),
+        disable_kg=args.no_kg,
+        local_llm_endpoint=args.local_llm_endpoint,
+        local_llm_model=args.local_llm_model,
+    )
     build_indexes(settings.books_dir, settings)
 
 
 def _handle_ask(args: argparse.Namespace) -> None:
-    settings = Settings.from_env()
+    settings = Settings.from_env(
+        local_llm_endpoint=args.local_llm_endpoint,
+        local_llm_model=args.local_llm_model,
+    )
     engine = DeepLemmaQueryEngine(settings)
     result = engine.answer_question(args.question, top_k=args.top_k)
     logger.info("Answer:\n%s", result.answer_text)
@@ -65,7 +78,10 @@ def _handle_ask(args: argparse.Namespace) -> None:
 
 
 def _handle_inspect(args: argparse.Namespace) -> None:
-    settings = Settings.from_env()
+    settings = Settings.from_env(
+        local_llm_endpoint=args.local_llm_endpoint,
+        local_llm_model=args.local_llm_model,
+    )
     engine = DeepLemmaQueryEngine(settings)
     nodes = engine.get_prerequisites(args.concept, max_depth=args.depth)
     logger.info("Concept neighbors for %s:", args.concept)

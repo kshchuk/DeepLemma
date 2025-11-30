@@ -7,12 +7,12 @@ from dataclasses import dataclass, field
 from typing import List
 
 import chromadb
-from llama_index.core import ServiceContext, StorageContext, VectorStoreIndex
+from llama_index.core import StorageContext, VectorStoreIndex
 from llama_index.core.indices.knowledge_graph import KnowledgeGraphIndex
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
 from DeepLemma.config import Settings
-from DeepLemma.models.gemini_client import GeminiEmbedder, GeminiLLM
+from DeepLemma.models.gemini_client import GeminiEmbedder, GeminiLLM, LocalLLM
 
 logger = logging.getLogger(__name__)
 
@@ -51,19 +51,21 @@ class DeepLemmaQueryEngine:
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        self._llm_wrapper = GeminiLLM(
-            model_name=settings.gemini_model_name, api_key=settings.google_api_key
-        )
-        self._embed_wrapper = GeminiEmbedder(
+        if settings.local_llm_endpoint:
+            self._llm = LocalLLM(
+                endpoint=settings.local_llm_endpoint,
+                model=settings.local_llm_model or "local",
+            )
+        else:
+            self._llm = GeminiLLM(
+                model_name=settings.gemini_model_name, api_key=settings.google_api_key
+            ).as_llama_index()
+        self._embed_model = GeminiEmbedder(
             embedding_model_name=settings.gemini_embedding_model_name,
             api_key=settings.google_api_key,
-        )
-        self._service_context = ServiceContext.from_defaults(
-            llm=self._llm_wrapper.as_llama_index(),
-            embed_model=self._embed_wrapper.as_llama_index(),
-        )
+        ).as_llama_index()
         self.vector_index = self._load_vector_index()
-        self.kg_index = self._load_kg_index()
+        self.kg_index = None if settings.disable_kg else self._load_kg_index()
 
     def _load_vector_index(self) -> VectorStoreIndex:
         chroma_client = chromadb.PersistentClient(path=str(self._settings.persist_dir))
@@ -76,7 +78,8 @@ class DeepLemmaQueryEngine:
         return VectorStoreIndex.from_vector_store(
             vector_store=vector_store,
             storage_context=storage_context,
-            service_context=self._service_context,
+            llm=self._llm,
+            embed_model=self._embed_model,
         )
 
     def _load_kg_index(self) -> KnowledgeGraphIndex:
@@ -84,7 +87,8 @@ class DeepLemmaQueryEngine:
         storage_context = StorageContext.from_defaults(persist_dir=str(kg_dir))
         return KnowledgeGraphIndex.from_storage(
             storage_context=storage_context,
-            service_context=self._service_context,
+            llm=self._llm,
+            embed_model=self._embed_model,
         )
 
     def _build_citations(self, source_nodes: List) -> List[AnswerCitation]:
@@ -123,6 +127,8 @@ class DeepLemmaQueryEngine:
     def get_prerequisites(self, query: str, max_depth: int = 2) -> List[ConceptNode]:
         """Return prerequisite concepts leveraging the knowledge graph."""
         concept_nodes: list[ConceptNode] = []
+        if self.kg_index is None:
+            return concept_nodes
         try:
             graph = self.kg_index.get_networkx_graph()
         except Exception as exc:
@@ -130,9 +136,7 @@ class DeepLemmaQueryEngine:
             graph = None
 
         if graph:
-            seeds = [
-                node for node in graph.nodes if query.lower() in str(node).lower()
-            ]
+            seeds = [node for node in graph.nodes if query.lower() in str(node).lower()]
             visited = set()
             queue = [(seed, 0) for seed in seeds]
             while queue:
@@ -180,16 +184,12 @@ class DeepLemmaQueryEngine:
                 )
             )
 
-        # Enrich descriptions using LLM for nodes missing descriptions.
         for node in concept_nodes:
             if node.description:
                 continue
             try:
-                node.description = self._llm_wrapper.generate(
-                    prompt=(
-                        f"Explain the concept '{node.name}' concisely and list why it is a prerequisite "
-                        f"for '{query}'. Limit to 2-3 sentences."
-                    )
+                node.description = self._llm.predict(
+                    f"Explain the concept '{node.name}' concisely and list why it is a prerequisite for '{query}'. Limit to 2-3 sentences."
                 )
             except Exception:
                 node.description = ""

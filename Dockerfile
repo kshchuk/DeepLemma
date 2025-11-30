@@ -5,8 +5,8 @@ ENV PYTHONUNBUFFERED=1 \
     DEEPLEMMA_BOOKS_DIR=/app/books \
     DEEPLEMMA_PERSIST_DIR=/app/data/chroma \
     DEEPLEMMA_METADATA_PATH=/app/data/metadata.db \
-    GEMINI_MODEL_NAME=gemini-3.0-pro \
-    GEMINI_EMBEDDING_MODEL_NAME=gemini-embedding-001
+    GEMINI_MODEL_NAME=gemini-1.5-pro-latest \
+    GEMINI_EMBEDDING_MODEL_NAME=text-embedding-004
 
 WORKDIR /app
 

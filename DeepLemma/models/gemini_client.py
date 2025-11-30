@@ -6,9 +6,12 @@ import logging
 from typing import List, Sequence
 
 import google.generativeai as genai
+import requests
 from google.generativeai.types import HarmCategory, HarmBlockThreshold
 from llama_index.embeddings.gemini import GeminiEmbedding
 from llama_index.llms.gemini import Gemini as LlamaIndexGemini
+from llama_index.core.llms.llm import LLM
+from llama_index.core.llms.types import ChatMessage, ChatResponse, LLMMetadata, MessageRole
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +54,44 @@ class GeminiLLM:
         return LlamaIndexGemini(model=self.model_name, api_key=self.api_key)
 
 
+class LocalLLM(LLM):
+    """LLM wrapper for a local HTTP chat endpoint (e.g., Ollama)."""
+
+    def __init__(self, endpoint: str, model: str) -> None:
+        self.endpoint = endpoint
+        self.model = model
+
+    @property
+    def metadata(self) -> LLMMetadata:
+        return LLMMetadata(model_name=self.model)
+
+    def _chat(self, messages: Sequence[ChatMessage], **kwargs) -> ChatResponse:
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": message.role.value, "content": message.content}
+                for message in messages
+            ],
+            "stream": False,
+        }
+        try:
+            resp = requests.post(self.endpoint, json=payload, timeout=120)
+            resp.raise_for_status()
+            data = resp.json()
+            content = (
+                data.get("message", {}).get("content")
+                or data.get("response")
+                or data.get("content")
+                or ""
+            )
+            return ChatResponse(
+                message=ChatMessage(role=MessageRole.ASSISTANT, content=content)
+            )
+        except Exception as exc:
+            logger.exception("Local LLM request failed")
+            raise RuntimeError("Local LLM request failed") from exc
+
+
 class GeminiEmbedder:
     """Embedding wrapper around Gemini embedding model."""
 
@@ -81,4 +122,4 @@ class GeminiEmbedder:
         return GeminiEmbedding(model_name=self.embedding_model_name, api_key=self.api_key)
 
 
-__all__ = ["GeminiLLM", "GeminiEmbedder"]
+__all__ = ["GeminiLLM", "GeminiEmbedder", "LocalLLM"]
