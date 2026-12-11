@@ -17,6 +17,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="deep-lemma", description="DeepLemma Library CLI"
     )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Enable verbose (DEBUG) logging for progress details.",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     ingest_parser = subparsers.add_parser(
@@ -26,6 +32,12 @@ def _build_parser() -> argparse.ArgumentParser:
     ingest_parser.add_argument("--no-kg", action="store_true", help="Skip knowledge graph build")
     ingest_parser.add_argument("--local-llm-endpoint", type=str, help="Local LLM chat endpoint (e.g., http://localhost:11434/api/chat)")
     ingest_parser.add_argument("--local-llm-model", type=str, help="Local LLM model name")
+    ingest_parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Enable verbose (DEBUG) logging for progress details.",
+    )
 
     ask_parser = subparsers.add_parser("ask", help="Ask a question against the library")
     ask_parser.add_argument("question", type=str, help="Natural language question")
@@ -34,6 +46,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     ask_parser.add_argument("--local-llm-endpoint", type=str, help="Local LLM chat endpoint (e.g., http://localhost:11434/api/chat)")
     ask_parser.add_argument("--local-llm-model", type=str, help="Local LLM model name")
+    ask_parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Enable verbose (DEBUG) logging for progress details.",
+    )
 
     inspect_parser = subparsers.add_parser(
         "inspect-graph", help="Inspect knowledge graph neighbors for a concept"
@@ -90,9 +108,9 @@ def _handle_inspect(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    configure_logging()
     parser = _build_parser()
     args = parser.parse_args()
+    configure_logging(level=logging.DEBUG if getattr(args, "verbose", False) else logging.INFO)
     if args.command == "ingest":
         _handle_ingest(args)
     elif args.command == "ask":
