@@ -7,8 +7,12 @@ from dataclasses import dataclass, field
 from typing import List
 
 import chromadb
-from llama_index.core import StorageContext, VectorStoreIndex
+from google.api_core import exceptions as google_exceptions
+from llama_index.core import StorageContext, VectorStoreIndex, load_index_from_storage
+from llama_index.core import Settings as LISessionSettings
 from llama_index.core.indices.knowledge_graph import KnowledgeGraphIndex
+from llama_index.core.storage.docstore.simple_docstore import SimpleDocumentStore
+from llama_index.core.storage.index_store.simple_index_store import SimpleIndexStore
 from llama_index.vector_stores.chroma import ChromaVectorStore
 
 from DeepLemma.config import Settings
@@ -51,19 +55,16 @@ class DeepLemmaQueryEngine:
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        if settings.local_llm_endpoint:
-            self._llm = LocalLLM(
-                endpoint=settings.local_llm_endpoint,
-                model=settings.local_llm_model or "local",
-            )
-        else:
-            self._llm = GeminiLLM(
-                model_name=settings.gemini_model_name, api_key=settings.google_api_key
-            ).as_llama_index()
+        # Always use Gemini for querying/answer synthesis.
+        self._llm = GeminiLLM(
+            model_name=settings.gemini_model_name, api_key=settings.google_api_key
+        ).as_llama_index()
         self._embed_model = GeminiEmbedder(
             embedding_model_name=settings.gemini_embedding_model_name,
             api_key=settings.google_api_key,
         ).as_llama_index()
+        LISessionSettings.llm = self._llm
+        LISessionSettings.embed_model = self._embed_model
         self.vector_index = self._load_vector_index()
         self.kg_index = None if settings.disable_kg else self._load_kg_index()
 
@@ -82,14 +83,29 @@ class DeepLemmaQueryEngine:
             embed_model=self._embed_model,
         )
 
-    def _load_kg_index(self) -> KnowledgeGraphIndex:
+    def _load_kg_index(self) -> KnowledgeGraphIndex | None:
         kg_dir = self._settings.persist_dir / "knowledge_graph"
-        storage_context = StorageContext.from_defaults(persist_dir=str(kg_dir))
-        return KnowledgeGraphIndex.from_storage(
-            storage_context=storage_context,
-            llm=self._llm,
-            embed_model=self._embed_model,
+        kg_dir.mkdir(parents=True, exist_ok=True)
+        storage_context = StorageContext.from_defaults(
+            docstore=SimpleDocumentStore(),
+            index_store=SimpleIndexStore(),
         )
+        try:
+            return load_index_from_storage(
+                storage_context=storage_context,
+                persist_dir=str(kg_dir),
+                llm=self._llm,
+                embed_model=self._embed_model,
+            )
+        except FileNotFoundError:
+            logger.warning("Knowledge graph storage not found at %s; continuing without KG", kg_dir)
+            return None
+        except google_exceptions.NotFound:
+            logger.warning("Knowledge graph storage missing; continuing without KG")
+            return None
+        except Exception as exc:
+            logger.warning("Failed to load knowledge graph index: %s", exc)
+            return None
 
     def _build_citations(self, source_nodes: List) -> List[AnswerCitation]:
         citations: list[AnswerCitation] = []

@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import List, Optional
 
 import fitz  # PyMuPDF
+import requests
+
+from DeepLemma.config import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -107,32 +110,21 @@ def ocr_pdf_if_needed(pdf_path: Path, lang: str = "eng+rus+ukr") -> Path:
         ) from exc
 
 
-def extract_pages(pdf_path: Path, book_id: str) -> List[PageText]:
-    """Extract text for each page of a PDF."""
-    page_texts: list[PageText] = []
-    try:
-        with fitz.open(pdf_path) as doc:
-            for idx in range(doc.page_count):
-                page = doc.load_page(idx)
-                text = page.get_text("text")
-                page_texts.append(
-                    PageText(
-                        book_id=book_id,
-                        page_number=idx + 1,
-                        text=text or "",
-                        language=None,
-                    )
-                )
-        return page_texts
-    except Exception as exc:
-        logger.exception("Failed to extract text from %s", pdf_path)
-        raise RuntimeError(f"Failed to extract pages from {pdf_path}") from exc
-
-
 class DocumentPreprocessor:
-    """Handles document preparation, OCR, and text extraction."""
+    """Handles document preparation, OCR, math OCR, and text extraction."""
 
-    def __init__(self, cache_dir: Path | None = None) -> None:
+    def __init__(self, settings: Settings | None = None, cache_dir: Path | None = None) -> None:
+        if settings is None:
+            # Minimal stub settings to avoid env requirements when called directly.
+            stub = Settings.__new__(Settings)
+            stub.math_ocr_enabled = False
+            stub.texo_endpoint = None
+            stub.texo_timeout = 120.0
+            stub.texo_cache_dir = Path(tempfile.gettempdir())
+            stub.texo_save_images = False
+            self._settings = stub
+        else:
+            self._settings = settings
         self._cache_dir = cache_dir or Path(tempfile.gettempdir())
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -143,6 +135,50 @@ class DocumentPreprocessor:
             return convert_djvu_to_pdf(path)
         return path
 
+    def _extract_math_snippets(self, page: fitz.Page, book_id: str, page_number: int) -> list[str]:
+        """Extract math formulas via Texo (optional)."""
+        snippets: list[str] = []
+        if not self._settings.math_ocr_enabled:
+            return snippets
+        if not self._settings.texo_endpoint:
+            logger.debug("Math OCR enabled but TEXO_ENDPOINT not set; skipping math OCR")
+            return snippets
+        for img in page.get_images(full=True):
+            xref = img[0]
+            try:
+                rects = page.get_image_rects(xref)
+            except Exception:
+                rects = []
+            for rect in rects:
+                try:
+                    pix = page.get_pixmap(clip=rect, alpha=False)
+                except Exception:
+                    continue
+                img_hash = hashlib.sha256(pix.samples).hexdigest()[:16]
+                img_path = self._settings.texo_cache_dir / f"{book_id}_p{page_number}_{img_hash}.png"
+                if self._settings.texo_save_images or not img_path.exists():
+                    try:
+                        pix.save(img_path)
+                    except Exception:
+                        pass
+                latex = None
+                try:
+                    files = {"file": (img_path.name, pix.tobytes(), "image/png")}
+                    resp = requests.post(
+                        self._settings.texo_endpoint,
+                        files=files,
+                        timeout=self._settings.texo_timeout,
+                    )
+                    resp.raise_for_status()
+                    ctype = resp.headers.get("content-type", "")
+                    data = resp.json() if ctype.startswith("application/json") else {}
+                    latex = data.get("latex") or data.get("result") or data.get("text")
+                except Exception:
+                    logger.debug("Texo request failed for page %s xref %s", page_number, xref)
+                marker = latex or f"[formula_image_{img_hash}]"
+                snippets.append(f"[[MATH:{marker}]]")
+        return snippets
+
     def prepare_document(self, path: Path) -> list[PageText]:
         """Prepare a document: convert, OCR if needed, and extract pages."""
         logger.info("Preparing document %s", path)
@@ -151,7 +187,20 @@ class DocumentPreprocessor:
         if normalized.suffix.lower() == ".pdf" and is_scanned_pdf(normalized):
             working_pdf = ocr_pdf_if_needed(normalized)
         book_id = hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:12]
-        return extract_pages(working_pdf, book_id=book_id)
+        pages: list[PageText] = []
+        try:
+            with fitz.open(working_pdf) as doc:
+                for idx in range(doc.page_count):
+                    page = doc.load_page(idx)
+                    text = page.get_text("text") or ""
+                    math_snippets = self._extract_math_snippets(page, book_id, idx + 1)
+                    if math_snippets:
+                        text = text + "\n\n" + "\n".join(math_snippets)
+                    pages.append(PageText(book_id=book_id, page_number=idx + 1, text=text, language=None))
+        except Exception as exc:
+            logger.exception("Failed to extract text from %s", working_pdf)
+            raise RuntimeError(f"Failed to extract pages from {working_pdf}") from exc
+        return pages
 
 
 def prepare_document(path: Path) -> list[PageText]:
@@ -166,6 +215,5 @@ __all__ = [
     "is_scanned_pdf",
     "convert_djvu_to_pdf",
     "ocr_pdf_if_needed",
-    "extract_pages",
     "prepare_document",
 ]

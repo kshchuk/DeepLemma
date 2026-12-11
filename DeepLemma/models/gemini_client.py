@@ -10,8 +10,14 @@ import requests
 from google.generativeai.types import HarmCategory, HarmBlockThreshold
 from llama_index.embeddings.gemini import GeminiEmbedding
 from llama_index.llms.gemini import Gemini as LlamaIndexGemini
-from llama_index.core.llms.llm import LLM
-from llama_index.core.llms.types import ChatMessage, ChatResponse, LLMMetadata, MessageRole
+from llama_index.core.llms.llm import (
+    LLM,
+    ChatMessage,
+    MessageRole,
+    ChatResponseGen,
+    CompletionResponseGen,
+)
+from llama_index.core.llms.function_calling import ChatResponse
 
 logger = logging.getLogger(__name__)
 
@@ -57,13 +63,28 @@ class GeminiLLM:
 class LocalLLM(LLM):
     """LLM wrapper for a local HTTP chat endpoint (e.g., Ollama)."""
 
-    def __init__(self, endpoint: str, model: str) -> None:
-        self.endpoint = endpoint
-        self.model = model
+    endpoint: str
+    model: str
+    timeout: float = 120.0
+
+    class Config:
+        arbitrary_types_allowed = True
+        extra = "allow"
+
+    def __init__(self, endpoint: str, model: str, timeout: float = 120.0) -> None:
+        super().__init__(endpoint=endpoint, model=model, timeout=timeout)
 
     @property
-    def metadata(self) -> LLMMetadata:
-        return LLMMetadata(model_name=self.model)
+    def metadata(self):
+        class _Meta:
+            def __init__(self, model_name: str) -> None:
+                self.model_name = model_name
+                self.is_chat_model = True
+                self.context_window = 8192
+                self.num_output = 512
+                self.model_kwargs = {}
+
+        return _Meta(self.model)
 
     def _chat(self, messages: Sequence[ChatMessage], **kwargs) -> ChatResponse:
         payload = {
@@ -75,7 +96,7 @@ class LocalLLM(LLM):
             "stream": False,
         }
         try:
-            resp = requests.post(self.endpoint, json=payload, timeout=120)
+            resp = requests.post(self.endpoint, json=payload, timeout=self.timeout)
             resp.raise_for_status()
             data = resp.json()
             content = (
@@ -90,6 +111,35 @@ class LocalLLM(LLM):
         except Exception as exc:
             logger.exception("Local LLM request failed")
             raise RuntimeError("Local LLM request failed") from exc
+
+    # --- Required abstract methods ---
+    def chat(self, messages: Sequence[ChatMessage], **kwargs) -> ChatResponse:
+        return self._chat(messages, **kwargs)
+
+    def stream_chat(
+        self, messages: Sequence[ChatMessage], **kwargs
+    ) -> ChatResponseGen:
+        return iter([self._chat(messages, **kwargs)])
+
+    def complete(self, prompt: str, **kwargs):
+        return self.chat([ChatMessage(role=MessageRole.USER, content=prompt)], **kwargs)
+
+    def stream_complete(self, prompt: str, **kwargs) -> CompletionResponseGen:
+        return iter([self.complete(prompt, **kwargs)])
+
+    async def achat(self, messages: Sequence[ChatMessage], **kwargs):
+        raise NotImplementedError("Async chat not implemented for LocalLLM")
+
+    async def astream_chat(
+        self, messages: Sequence[ChatMessage], **kwargs
+    ):
+        raise NotImplementedError("Async stream chat not implemented for LocalLLM")
+
+    async def acomplete(self, prompt: str, **kwargs):
+        raise NotImplementedError("Async complete not implemented for LocalLLM")
+
+    async def astream_complete(self, prompt: str, **kwargs):
+        raise NotImplementedError("Async stream complete not implemented for LocalLLM")
 
 
 class GeminiEmbedder:

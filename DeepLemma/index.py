@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Iterable, List, Tuple
 
 import chromadb
+from chromadb.errors import InvalidArgumentError
 from google.api_core import exceptions as google_exceptions
 from llama_index.core import Document, StorageContext, VectorStoreIndex
 from llama_index.core.indices.knowledge_graph import KnowledgeGraphIndex
@@ -75,22 +76,25 @@ def _chunk_pages(
 
 
 def _build_models(settings: Settings):
-    """Instantiate LLM and embedding models for LlamaIndex."""
-    if settings.local_llm_endpoint:
-        llm = LocalLLM(
-            endpoint=settings.local_llm_endpoint,
-            model=settings.local_llm_model or "local",
-        )
-    else:
-        llm = GeminiLLM(
-            model_name=settings.gemini_model_name,
-            api_key=settings.google_api_key,
-        ).as_llama_index()
+    """Instantiate models: Gemini for vector search, optional local LLM for KG."""
+    vector_llm = GeminiLLM(
+        model_name=settings.gemini_model_name,
+        api_key=settings.google_api_key,
+    ).as_llama_index()
     embed_model = GeminiEmbedder(
         embedding_model_name=settings.gemini_embedding_model_name,
         api_key=settings.google_api_key,
     ).as_llama_index()
-    return llm, embed_model
+    kg_llm = (
+        LocalLLM(
+            endpoint=settings.local_llm_endpoint,
+            model=settings.local_llm_model or "local",
+            timeout=settings.local_llm_timeout,
+        )
+        if settings.local_llm_endpoint
+        else vector_llm
+    )
+    return vector_llm, embed_model, kg_llm
 
 
 def _build_vector_index(nodes: List, settings: Settings, llm, embed_model) -> VectorStoreIndex:
@@ -104,12 +108,32 @@ def _build_vector_index(nodes: List, settings: Settings, llm, embed_model) -> Ve
         docstore=SimpleDocumentStore(),
         index_store=SimpleIndexStore(),
     )
-    index = VectorStoreIndex(
-        nodes=nodes,
-        storage_context=storage_context,
-        llm=llm,
-        embed_model=embed_model,
-    )
+    try:
+        index = VectorStoreIndex(
+            nodes=nodes,
+            storage_context=storage_context,
+            llm=llm,
+            embed_model=embed_model,
+        )
+    except InvalidArgumentError as exc:
+        if "dimension" in str(exc).lower():
+            logger.warning("Chroma collection dimension mismatch; recreating collection deeplemma_books")
+            chroma_client.delete_collection("deeplemma_books")
+            collection = chroma_client.get_or_create_collection("deeplemma_books")
+            vector_store = ChromaVectorStore(chroma_collection=collection)
+            storage_context = StorageContext.from_defaults(
+                vector_store=vector_store,
+                docstore=SimpleDocumentStore(),
+                index_store=SimpleIndexStore(),
+            )
+            index = VectorStoreIndex(
+                nodes=nodes,
+                storage_context=storage_context,
+                llm=llm,
+                embed_model=embed_model,
+            )
+        else:
+            raise
     storage_context.persist(persist_dir=str(persist_dir))
     return index
 
@@ -146,9 +170,9 @@ def _derive_title(file_path: Path) -> str:
 def build_indexes(books_dir: Path, settings: Settings) -> None:
     """Build vector and knowledge-graph indexes from a folder of books."""
     logger.info("Starting ingestion for %s", books_dir)
-    preprocessor = DocumentPreprocessor()
+    preprocessor = DocumentPreprocessor(settings=settings)
     metadata_store = MetadataStore(settings.metadata_path)
-    llm, embed_model = _build_models(settings)
+    vector_llm, embed_model, kg_llm = _build_models(settings)
 
     all_nodes: list = []
     kg_documents: list[Document] = []
@@ -190,12 +214,14 @@ def build_indexes(books_dir: Path, settings: Settings) -> None:
         logger.warning("No documents found to index in %s", books_dir)
         return
 
-    _build_vector_index(all_nodes, settings, llm, embed_model)
+    logger.info("Building vector index (nodes=%s)...", len(all_nodes))
+    _build_vector_index(all_nodes, settings, vector_llm, embed_model)
     if settings.disable_kg:
         logger.info("Knowledge graph disabled via flag; skipping KG build")
     else:
+        logger.info("Building knowledge graph (chunks=%s)...", len(kg_documents))
         try:
-            _build_knowledge_graph(kg_documents, settings, llm, embed_model)
+            _build_knowledge_graph(kg_documents, settings, kg_llm, embed_model)
         except google_exceptions.ResourceExhausted as exc:
             logger.warning("Skipping KG build due to model quota exhaustion: %s", exc)
         except Exception:

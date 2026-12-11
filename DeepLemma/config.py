@@ -38,16 +38,36 @@ class Settings:
         ).expanduser()
     )
     gemini_model_name: str = os.environ.get(
-        "GEMINI_MODEL_NAME", "gemini-3-pro-preview"
+        "GEMINI_MODEL_NAME", "gemini-3.0-pro-preview"
     )
     gemini_embedding_model_name: str = os.environ.get(
         "GEMINI_EMBEDDING_MODEL_NAME", "gemini-embedding-001"
     )
     disable_kg: bool = os.environ.get("DEEPLEMMA_DISABLE_KG", "false").lower() in {
-        "1", "true", "yes",
+        "1",
+        "true",
+        "yes",
     }
     local_llm_endpoint: str | None = os.environ.get("LOCAL_LLM_ENDPOINT")
     local_llm_model: str | None = os.environ.get("LOCAL_LLM_MODEL")
+    local_llm_timeout: float = float(os.environ.get("LOCAL_LLM_TIMEOUT", "1200"))
+    math_ocr_enabled: bool = os.environ.get("MATH_OCR_ENABLED", "false").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    texo_endpoint: str | None = os.environ.get("TEXO_ENDPOINT")
+    texo_timeout: float = float(os.environ.get("TEXO_TIMEOUT", "120"))
+    texo_cache_dir: Path = field(
+        default_factory=lambda: Path(
+            os.environ.get("TEXO_CACHE_DIR", "./data/math_ocr")
+        ).expanduser()
+    )
+    texo_save_images: bool = os.environ.get("TEXO_SAVE_IMAGES", "false").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     google_api_key: str = field(default_factory=lambda: os.environ.get("GOOGLE_API_KEY", ""))
 
     def __post_init__(self) -> None:
@@ -58,6 +78,7 @@ class Settings:
             )
         self.persist_dir.mkdir(parents=True, exist_ok=True)
         self.metadata_path.parent.mkdir(parents=True, exist_ok=True)
+        self.texo_cache_dir.mkdir(parents=True, exist_ok=True)
 
     @classmethod
     def from_env(
@@ -68,6 +89,12 @@ class Settings:
         disable_kg: bool | None = None,
         local_llm_endpoint: str | Path | None = None,
         local_llm_model: str | None = None,
+        local_llm_timeout: float | None = None,
+        math_ocr_enabled: bool | None = None,
+        texo_endpoint: str | None = None,
+        texo_timeout: float | None = None,
+        texo_cache_dir: str | Path | None = None,
+        texo_save_images: bool | None = None,
     ) -> "Settings":
         """Create settings from environment with optional overrides."""
         instance = cls()
@@ -83,8 +110,21 @@ class Settings:
             instance.local_llm_endpoint = str(local_llm_endpoint)
         if local_llm_model:
             instance.local_llm_model = local_llm_model
+        if local_llm_timeout is not None:
+            instance.local_llm_timeout = float(local_llm_timeout)
+        if math_ocr_enabled is not None:
+            instance.math_ocr_enabled = math_ocr_enabled
+        if texo_endpoint:
+            instance.texo_endpoint = texo_endpoint
+        if texo_timeout is not None:
+            instance.texo_timeout = float(texo_timeout)
+        if texo_cache_dir:
+            instance.texo_cache_dir = Path(texo_cache_dir).expanduser()
+        if texo_save_images is not None:
+            instance.texo_save_images = texo_save_images
         instance.persist_dir.mkdir(parents=True, exist_ok=True)
         instance.metadata_path.parent.mkdir(parents=True, exist_ok=True)
+        instance.texo_cache_dir.mkdir(parents=True, exist_ok=True)
         return instance
 
 
